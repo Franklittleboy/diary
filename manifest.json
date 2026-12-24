@@ -1,0 +1,9 @@
+{
+  "id": "diary",
+  "name": "diary",
+  "version": "1.0.0",
+  "minAppVersion": "1.13.0",
+  "description": "按月记录和回顾日记，支持 Meld Encrypt 个人版整篇加密。",
+  "author": "Franklittleboy",
+  "isDesktopOnly": false
+}
