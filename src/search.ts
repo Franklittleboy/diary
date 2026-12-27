@@ -35,22 +35,28 @@ export function addMatch(parent: () => HTMLElement, day: string, title: string, 
 
 // Read only the current view's completed previews. No separate text index.
 export function monthSearch(top: HTMLElement, main: HTMLElement, entries: Map<string, HTMLDetailsElement>,
-  choose: (day: string) => void, signal: AbortSignal) {
+  choose: (day: string) => void, signal: AbortSignal, month: () => string) {
   const {scope,input} = searchBox(top,'搜索本月日记');
   const results = main.createDiv('diary-results');
   const status = results.createDiv({cls:'diary-muted',attr:{role:'status'}});
   const list = results.createDiv();
-  const previews = [...entries].filter(([,entry]) => entry.querySelector('.diary-body'));
+  let savedTop = 0;
   const refresh = () => {
     if (signal.aborted) return;
     const term = input.value.trim().toLowerCase();
+    const previews = [...entries].filter(([day,entry]) => day.startsWith(month()) && entry.querySelector('.diary-body'));
     const loaded = previews.filter(([,entry]) => entry.hasAttribute('data-ready'));
     input.disabled = scope.disabled = !loaded.length;
     input.placeholder = loaded.length ? '搜索本月日记' : '读取后可搜索本月';
+    const searching = main.hasClass('diary-searching');
+    if (term && !searching) savedTop = main.scrollTop;
     main.toggleClass('diary-searching', !!term);
     results.hidden = !term;
     list.empty();
-    if (!term) return;
+    if (!term) {
+      if (searching) main.scrollTop = savedTop;
+      return;
+    }
     for (const [day,entry] of loaded) {
       const title = entry.querySelector('.diary-title')?.textContent || '';
       const body = entry.querySelector('.diary-body')?.textContent || '';
@@ -65,7 +71,10 @@ export function monthSearch(top: HTMLElement, main: HTMLElement, entries: Map<st
     list.empty();
     status.empty();
     results.hidden = true;
-    main.removeClass('diary-searching');
+    if (main.hasClass('diary-searching')) {
+      main.removeClass('diary-searching');
+      if (!signal.aborted) main.scrollTop = savedTop;
+    }
   };
   signal.addEventListener('abort', clear, {once:true});
   input.oninput = scope.onchange = refresh;

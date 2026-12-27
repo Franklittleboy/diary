@@ -110,7 +110,7 @@ export class DiarySession {
   private listeners = new AbortController();
 
   constructor(private app: App, private folder: () => string, private hide: () => void,
-    private autoLock: DiaryAutoLock) {}
+    private autoLock: DiaryAutoLock, private sharedUnlock: () => void) {}
 
   watchPersonal() {
     const owner = personal(this.app);
@@ -199,6 +199,9 @@ export class DiarySession {
     if (this.active(feature)) return;
     this.unregister?.();
     this.feature = feature;
+    queueMicrotask(() => {
+      if (this.active(feature)) this.sharedUnlock();
+    });
     // Keep Personal's timeout running even with every diary tab closed.
     // Only real editors and review panes should report user activity.
     feature.autoLock.track({
@@ -321,6 +324,32 @@ export class DiaryApi {
   convert(files: TFile[], current: () => boolean) {
     return convert(this.app, files, () => current() && wholeNotes(this.app) === this.feature,
       this.feature.autoLock);
+  }
+
+  // Never open a password dialog just because a month scrolled into view.
+  // Personal supplies only the credential already remembered for this path.
+  async cachedPreview(file: TFile, signal: AbortSignal) {
+    const generation = this.session.generation;
+    const path = file.path;
+    const current = () => !signal.aborted && generation === this.session.generation &&
+      this.canResume && file.path === path && this.app.vault.getFileByPath(path) === file;
+    const saving = editing.get(file)?.saving;
+    if (saving) await saving;
+    if (!current()) return null;
+    const open = this.app.workspace.getLeavesOfType(VIEW).find(l => unlocked(l,file));
+    if (open && open.view instanceof MarkdownView) return open.view.editor.getValue();
+    const lookup = personal(this.app).enabledFeatures?.find(f => f.showDecryptedTextIfPasswordKnown)
+      ?.showDecryptedTextIfPasswordKnown;
+    if (!lookup) return null;
+    const envelope = JSON.parse(await this.app.vault.read(file));
+    if (!current()) return null;
+    let text: string | null = null;
+    await lookup.call({showDecryptedResultForPassword: async (_: unknown, password: string) => {
+      if (!password || !current()) return false;
+      text = await new CryptoHelperV3().decryptEnvelope(envelope,password);
+      return text !== null;
+    }},path);
+    return current() ? text : null;
   }
 
   async review(containerEl: HTMLElement, files: TFile[], signal: AbortSignal,

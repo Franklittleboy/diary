@@ -30,7 +30,7 @@ if (review) {
 async function run(restoreWidth) {
 const port = await freePort();
 const processRef = launch('/Applications/Obsidian.app/Contents/MacOS/Obsidian',
-  ['--user-data-dir='+profile,'--remote-debugging-port='+port,'--remote-debugging-address=127.0.0.1','--no-first-run'],{logFile:state+'/obsidian.log'});
+  [...(review ? ['--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding'] : []),'--user-data-dir='+profile,'--remote-debugging-port='+port,'--remote-debugging-address=127.0.0.1','--no-first-run'],{logFile:state+'/obsidian.log'});
 console.log(state);
 let c;
 try {
@@ -43,7 +43,7 @@ try {
     const btn=[...activeDocument.querySelectorAll('.mod-trust-folder button')].find(b=>['Trust author and enable plugins','信任仓库作者并启用插件'].includes(b.textContent.trim()));
     btn?.click();
     return !!app.plugins.plugins.diary;
-  })()`),{timeout:10000});
+  })()`),{timeout:18000});
   await waitFor(()=>c.evaluate('!!app.plugins.plugins["meld-encrypt-personal"]?.enabledFeatures'),{timeout:8000});
   if (restoreWidth) {
     const width = await c.evaluate(`(async()=>{
@@ -53,6 +53,7 @@ try {
     assert.equal(width,restoreWidth);
     console.log('Directory width after Obsidian restart',width);
   } else if (review) {
+    await c.send('Emulation.setFocusEmulationEnabled',{enabled:true});
     const {checkReview} = await import('./review.mjs');
     return await checkReview(c,state);
   } else {
@@ -70,7 +71,16 @@ try {
 } catch(e) {
   if(c) console.log(await c.evaluate("({plugins:Object.keys(app.plugins.plugins),dialogs:[...document.querySelectorAll('.modal')].map(m=>[m.className,m.textContent.slice(0,230)]),buttons:[...document.querySelectorAll('.modal button')].map(b=>b.textContent)})"));
   throw e;
-} finally {c?.close(); await processRef.stop();}
+} finally {
+  c?.close();
+  try { await processRef.stop(); }
+  catch (error) {
+    // A macOS renderer can still be exiting when the process group is checked.
+    if (error.code !== 'EPERM') throw error;
+    await new Promise(resolve=>setTimeout(resolve,500));
+    await processRef.stop();
+  }
+}
 }
 const chosen = await run();
 if (review) await run(chosen);

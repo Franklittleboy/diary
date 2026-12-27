@@ -1,6 +1,7 @@
 import { ItemView, Menu, setIcon, TFile, WorkspaceLeaf } from 'obsidian';
 import type Diary from './main.ts';
 import { firstTitle, preview } from './note.ts';
+import { monthStream } from './stream.ts';
 import { directoryDivider } from './divider.ts';
 import { editInline } from './inline.ts';
 import { monthGrid, moveDay, pad, shift, today } from './dates.ts';
@@ -25,6 +26,7 @@ export class DiaryView extends ItemView {
   private year?: number;
   private session?: AbortController;
   private resumeRead?: () => void;
+  private resumeHistory?: () => void;
   private titleSlots = new Map<TFile, HTMLElement[]>();
   private selected = '';
   private mode: 'single' | 'directory' | 'timeline' = 'single';
@@ -46,12 +48,20 @@ export class DiaryView extends ItemView {
   async onClose() {
     this.session?.abort();
     this.resumeRead = undefined;
+    this.resumeHistory = undefined;
     this.titleSlots.clear();
     this.contentEl.empty();
   }
 
   resume() {
-    if (!this.concealed && this.diary.canResume) this.resumeRead?.();
+    if (!this.concealed && this.diary.canResume) {
+      this.resumeRead?.();
+      this.resumeShared();
+    }
+  }
+
+  resumeShared() {
+    if (!this.concealed && this.diary.canResume) this.resumeHistory?.();
   }
 
   showTitle(file: TFile, title: string) {
@@ -64,7 +74,7 @@ export class DiaryView extends ItemView {
     this.month = month;
     this.selected = selected;
     this.expanded = new Set([month]);
-    this.render(!this.concealed && this.diary.canResume);
+    this.render(!this.concealed && this.diary.canResume,!!selected);
   }
 
   private showYear(year: number) {
@@ -77,6 +87,7 @@ export class DiaryView extends ItemView {
     const term = el.querySelector<HTMLInputElement>('.diary-search input')?.value ?? '';
     const scope = el.querySelector<HTMLSelectElement>('.diary-search select')?.value ?? 'all';
     this.resumeRead = undefined;
+    this.resumeHistory = undefined;
     this.titleSlots.clear();
     this.session?.abort();
     const session = this.session = new AbortController();
@@ -92,13 +103,13 @@ export class DiaryView extends ItemView {
     }
     if (session.signal.aborted) return;
     rangeSearch(el,this.diary,this.month,term,scope,session.signal,() => this.render(),day => {
-      this.mode = 'single';
       this.go(day.slice(0,7),day);
     });
   }
 
-  render(resume = false) {
+  render(resume = false, focusDay = false) {
     this.resumeRead = undefined;
+    this.resumeHistory = undefined;
     this.titleSlots.clear();
     this.session?.abort();
     const session = this.session = new AbortController();
@@ -125,7 +136,7 @@ export class DiaryView extends ItemView {
       if (all.some(day => days.get(day)!.some(f => f.extension !== 'md')))
         button(top,'锁定回顾和所有 Meld 加密笔记',() => d.run(async () => d.lock()),'lock');
       yearCalendar(el,year,new Set(all),this.selected,(key,day) => {
-        this.mode = 'single';
+        if (day && !days.has(day)) this.mode = 'single';
         this.go(key,day);
       });
       el.scrollTop = 0;
@@ -134,6 +145,11 @@ export class DiaryView extends ItemView {
         const api = d.api();
         await api.review(el,[],session.signal,() => {},() => this.render(),true);
       });
+      return;
+    }
+    const months = [...new Set(all.map(day => day.slice(0,7)))];
+    if (this.mode !== 'single' && months.length && !months.includes(month)) {
+      this.go(months.find(key => key < month) ?? months[months.length-1]);
       return;
     }
     const dates = all.filter(day => day.startsWith(month));
@@ -146,6 +162,18 @@ export class DiaryView extends ItemView {
       this.go(day.slice(0,7),day);
     };
     const open = (day: string) => d.run(() => d.openDay(day,onArchived));
+    const locate = (day: string) => {
+      search?.clear();
+      const key = day.slice(0,7);
+      const entry = entries.get(day);
+      if (this.mode === 'single' || !days.has(day)) return choose(day);
+      if (!entry || (key !== month && entry.hasAttribute('data-unavailable'))) return this.go(key,day);
+      this.selected = day;
+      entry.open = true;
+      focusMonth(key);
+      entry.querySelector('summary')?.scrollIntoView({block:'start'});
+      markDay();
+    };
     const choose = (day: string) => {
       if (!review) return open(day);
       search?.clear();
@@ -154,6 +182,7 @@ export class DiaryView extends ItemView {
       if (key !== month) this.go(key, day);
       else {
         this.selected = day;
+        this.month = month;
         if (days.has(day) && monthGroup) monthGroup.open = true;
         updatePage();
       }
@@ -165,14 +194,26 @@ export class DiaryView extends ItemView {
     };
     top.addClass('diary-month-top');
     const navigation = top.createDiv('diary-month-nav');
-    button(navigation, '上个月', () => this.go(shift(month, -1)), 'chevron-left').disabled = month === '1000-01';
+    const step = (delta: number) => {
+      if (this.mode === 'single' || !months.length) return this.go(shift(this.month,delta));
+      const key = months[months.indexOf(this.month)-delta];
+      if (key) jumpMonth(key);
+    };
+    const prevMonth = button(navigation, '上个月', () => step(-1), 'chevron-left');
     const select = navigation.createEl('input', {type:'month',value:month,attr:{
       min:'1000-01',max:'9999-12','aria-label':'跳转到月份'
     }});
-    select.onchange = () => { if (/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(select.value)) this.go(select.value); else select.value = month; };
-    button(navigation, '下个月', () => this.go(shift(month, 1)), 'chevron-right').disabled = month === '9999-12';
-    button(navigation, '今天', () => review ? choose(today()) : this.go(today().slice(0, 7)));
-    if (review) button(navigation,'全年',() => this.showYear(Number(month.slice(0,4)))).addClass('diary-link');
+    select.onchange = () => { if (/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(select.value)) jumpMonth(select.value); else select.value = this.month; };
+    const nextMonth = button(navigation, '下个月', () => step(1), 'chevron-right');
+    const syncMonth = () => {
+      const continuous = this.mode !== 'single' && months.length > 0;
+      prevMonth.disabled = this.month === (continuous ? months[months.length-1] : '1000-01');
+      nextMonth.disabled = this.month === (continuous ? months[0] : '9999-12');
+      select.value = this.month;
+    };
+    syncMonth();
+    button(navigation, '今天', () => review ? locate(today()) : this.go(today().slice(0, 7)));
+    if (review) button(navigation,'全年',() => this.showYear(Number(this.month.slice(0,4)))).addClass('diary-link');
     const switches = review ? el.createDiv('diary-switches') : null;
     const modes = switches?.createDiv({cls:'diary-segment',attr:{role:'group','aria-label':'回顾视图'}});
     const density = switches?.createDiv('diary-density');
@@ -244,7 +285,7 @@ export class DiaryView extends ItemView {
       }
     }
     const tools = (switches ?? main).createDiv('diary-tools');
-    tools.createSpan({text:'本月 ' + dates.length + ' 天'});
+    const countLabel = tools.createSpan({text:'本月 ' + dates.length + ' 天'});
     if (review) {
       const toggle = button(tools,'收起月历',() => {
         this.compact = !this.compact;
@@ -269,6 +310,16 @@ export class DiaryView extends ItemView {
     const timeline = review ? main.createDiv('diary-timeline') : null;
     const nav = timeline?.createDiv('diary-page-bar');
     const anniversaries = timeline?.createDiv('diary-anniversaries');
+    const blocks = new Map<string,HTMLElement>();
+    const jumpMonth = (key: string) => {
+      const block = blocks.get(key);
+      if (!block || this.mode === 'single') return this.go(key);
+      search?.clear();
+      this.selected = groups.get(key)![0];
+      block.scrollIntoView({block:'start'});
+      focusMonth(key);
+      markDay();
+    };
     const createEntry = (parent: HTMLElement,file: TFile) => {
       const day = file.basename;
       const entry = parent.createEl('details',{cls:'diary-entry'});
@@ -290,6 +341,7 @@ export class DiaryView extends ItemView {
       entry.querySelector('.diary-body')!.setText(body);
       const snippet = body.trim().replace(/\s+/g,' ');
       entry.querySelector('.diary-excerpt')!.setText(snippet.length > 110 ? snippet.slice(0,110) + '…' : snippet);
+      entry.removeAttribute('data-unavailable');
       entry.setAttribute('data-ready','');
       for (const field of entry.querySelectorAll<HTMLElement>('.diary-title,.diary-body')) {
         field.onclick = event => {
@@ -297,8 +349,7 @@ export class DiaryView extends ItemView {
           event.preventDefault();
           void d.run(() => editInline(d,file,field,event,text.replace(/\r\n/g,'\n'),session.signal,updated => {
             const name = firstTitle(updated);
-            if (entries.get(file.basename) === entry) display(file,updated,name);
-            else fill(entry,file,updated,name);
+            display(file,updated,name);
           }));
         };
       }
@@ -310,7 +361,7 @@ export class DiaryView extends ItemView {
       for (const span of titles.get(day) ?? []) span.setText(title || '无标题');
       const entry = entries.get(day);
       if (entry) fill(entry,file,text,title);
-      search?.refresh();
+      if (day.startsWith(this.month)) search?.refresh();
     };
     const history = layout.createDiv('diary-history');
     if (review) directoryDivider(this.app,layout,history);
@@ -326,8 +377,9 @@ export class DiaryView extends ItemView {
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key)!.push(day);
     }
+    let jump: HTMLSelectElement | undefined;
     if (review && groups.size) {
-      const jump = history.createEl('select',{cls:'dropdown diary-jump',attr:{'aria-label':'跳到有日记的月份'}});
+      jump = history.createEl('select',{cls:'dropdown diary-jump',attr:{'aria-label':'跳到有日记的月份'}});
       jump.createEl('option',{value:'',text:'按年月跳转'}).disabled = true;
       let year: HTMLOptGroupElement | undefined;
       for (const [key,list] of groups) {
@@ -336,7 +388,7 @@ export class DiaryView extends ItemView {
         year.createEl('option',{value:key,text:key + ' · ' + list.length + ' 天'});
       }
       jump.value = groups.has(month) ? month : '';
-      jump.onchange = () => this.go(jump.value);
+      jump.onchange = () => jumpMonth(jump!.value);
     }
     const directory = history.createDiv('diary-index');
     if (undated.length && !this.concealed) {
@@ -358,103 +410,178 @@ export class DiaryView extends ItemView {
       }
     }
     if (!groups.size && !undated.length) history.createDiv({cls:'diary-muted',text:'点选日期开始写日记。'});
-    for (const [key, list] of groups) {
+    const labelFor = (day: string) => {
+      const files = days.get(day)!;
+      if (files.length > 1) return files.length + ' 份日记';
+      if (this.concealed) return '已隐藏';
+      const file = files[0];
+      if (file.extension !== 'md') return '加密日记';
+      if (d.config.encrypted) return '未加密';
+      return this.app.metadataCache.getFileCache(file)?.headings?.find(h => h.level === 1)?.heading || '无标题';
+    };
+
+    // Additional months only use an existing Meld session. Queue each file once,
+    // even when its directory row and its reading pane appear together.
+    const pending = new Set<TFile>();
+    let reading = false;
+    const drain = async () => {
+      if (reading || !d.canResume || session.signal.aborted) return;
+      reading = true;
+      try {
+        const api = d.api();
+        while (pending.size && !session.signal.aborted && api.canResume) {
+          const file = pending.values().next().value!;
+          const day = file.basename;
+          if (entries.has(day) || titles.has(day)) {
+            let text: string | null = null;
+            try { text = await api.cachedPreview(file,session.signal); }
+            catch { /* One unavailable file must not interrupt other months. */ }
+            if (session.signal.aborted || !api.canResume) return;
+            if (text !== null) display(file,text,firstTitle(text));
+            else {
+              for (const span of titles.get(day) ?? []) span.setText('需单独打开');
+              const entry = entries.get(day);
+              entry?.setAttribute('data-unavailable','');
+              entry?.querySelector('.diary-title')?.setText('需单独打开');
+              entry?.querySelector('.diary-body')?.setText('未能读取，请点「原文」检查密码或文件。');
+            }
+          }
+          pending.delete(file);
+        }
+      } finally { reading = false; }
+    };
+    const request = (file: TFile) => {
+      if (this.concealed || session.signal.aborted || file.extension === 'md') return;
+      pending.add(file);
+      if (d.canResume) {
+        for (const span of titles.get(file.basename) ?? []) span.setText('读取中…');
+        const entry = entries.get(file.basename);
+        entry?.querySelector('.diary-title')?.setText('读取中…');
+        entry?.querySelector('.diary-body')?.setText('读取中…');
+      }
+      void d.run(drain);
+    };
+    session.signal.addEventListener('abort',() => pending.clear(),{once:true});
+
+    const addMonth = (key: string, before: boolean) => {
+      const list = groups.get(key)!;
+      let block: HTMLElement | undefined;
+      if (timeline) {
+        block = timeline.createDiv('diary-month-block');
+        block.dataset.period = key;
+        blocks.set(key,block);
+        if (before) timeline.prepend(block);
+        const bar = block.createDiv('diary-page-bar');
+        bar.createEl('strong',{text:key.replace('-',' 年 ') + ' 月'});
+        const toggle = (open: boolean) => {
+          for (const day of list) {
+            const entry = entries.get(day);
+            if (entry) entry.open = open;
+          }
+        };
+        button(bar,'展开本月',() => toggle(true));
+        button(bar,'收起本月',() => toggle(false));
+      }
+      for (const day of list) {
+        const files = days.get(day)!;
+        const file = files[0];
+        if (files.length > 1 || (d.config.encrypted && file.extension === 'md')) {
+          if (block) {
+            const entry = block.createEl('details');
+            entries.set(day,entry);
+            entry.dataset.entryDay = day;
+            entry.createEl('summary',{text:day + ' · ' + labelFor(day)});
+            if (files.length > 1) {
+              entry.createEl('p',{text:'同一天有多份文件，请逐篇核对。'});
+              button(entry,'查看这 ' + files.length + ' 份日记',() => open(day)).addClass('diary-link');
+            } else entry.createEl('p',{text:'请先在 diary 设置中加密这篇日记。'});
+          }
+          continue;
+        }
+        if (block) {
+          const entry = createEntry(block,file);
+          entry.open = this.density === 'full';
+          entries.set(day,entry);
+          bodies.set(day,entry.querySelector<HTMLElement>('.diary-body')!);
+        }
+        if (file.extension === 'md') {
+          if (block) void this.app.vault.read(file).then(text => {
+            display(file,text,firstTitle(text));
+          }).catch(() => bodies.get(day)?.setText('读取失败，请检查文件权限。'));
+        } else if (key === month) encrypted.push(file);
+        else request(file);
+      }
+    };
+    // Expanding the whole index should not start decrypting years of offscreen notes.
+    const observeRows = new IntersectionObserver(changes => {
+      for (const change of changes) {
+        if (!change.isIntersecting || session.signal.aborted) continue;
+        const row = change.target as HTMLElement;
+        if (!directory.contains(row)) continue;
+        observeRows.unobserve(row);
+        const day = row.dataset.day!;
+        if (!entries.has(day)) request(days.get(day)![0]);
+      }
+    },{root:directory,rootMargin:'300px 0px'});
+    session.signal.addEventListener('abort',() => observeRows.disconnect(),{once:true});
+    let bulkExpand = false;
+    const monthGroups = new Map<string,HTMLDetailsElement>();
+    for (const [key,list] of groups) {
       const group = directory.createEl('details');
+      monthGroups.set(key,group);
       if (key === month) monthGroup = group;
       group.open = this.expanded.has(key);
       group.dataset.month = key;
       group.createEl('summary',{text:key.replace('-', ' 年 ') + ' 月 · ' + list.length + ' 天'});
-      const addRow = (day: string, label: string) => {
-        const row = button(group,day,() => {
-          if (!review || this.mode === 'single') return choose(day);
-          search?.clear();
-          const selector = 'details[data-entry-day="' + day + '"]';
-          if (key !== month && !el.querySelector(selector)) this.go(key,day);
-          const entry = el.querySelector<HTMLDetailsElement>(selector);
-          if (!entry) return;
-          if (key === month) this.selected = day;
-          entry.open = true;
-          entry.querySelector('summary')?.scrollIntoView({block:'center'});
-        });
-        row.dataset.day = day;
-        fileMenu(row,day);
-        row.addClass('diary-row');
-        row.empty();
-        row.createSpan({text:day.slice(-2) + ' 日'});
-        addTitle(row,day,label);
-      };
-      if (key !== month) {
-        // Collapsed history needs only a summary, regardless of the number of days.
-        const populate = () => {
-          if (session.signal.aborted) return;
-          if (!group.open) {
-            if (group.childElementCount > 1) {
-              group.replaceChildren(group.firstElementChild!);
-              for (const day of list) titles.delete(day);
+      const populate = () => {
+        if (session.signal.aborted) return;
+        if (key !== month && !group.open) {
+          if (group.childElementCount > 1) {
+            for (const row of group.querySelectorAll('.diary-row')) observeRows.unobserve(row);
+            group.replaceChildren(group.firstElementChild!);
+            for (const day of list) {
+              titles.delete(day);
+              this.titleSlots.delete(days.get(day)![0]);
             }
-            return;
           }
-          if (group.childElementCount > 1) return;
-          button(group,'查看这个月',() => this.go(key)).addClass('diary-link');
-          for (const day of list) {
-            const files = days.get(day)!;
-            const file = files[0];
-            const label = files.length > 1 ? files.length + ' 份日记' : this.concealed ? '已隐藏' :
-              file.extension !== 'md' ? '加密日记' : d.config.encrypted ? '未加密' :
-              this.app.metadataCache.getFileCache(file)?.headings?.find(h => h.level === 1)?.heading || '无标题';
-            addRow(day,label);
+          return;
+        }
+        if (group.childElementCount > 1) return;
+        if (key !== month) button(group,'查看这个月',() => jumpMonth(key)).addClass('diary-link');
+        for (const day of list) {
+          const row = button(group,day,() => locate(day));
+          row.dataset.day = day;
+          fileMenu(row,day);
+          row.addClass('diary-row');
+          row.empty();
+          row.createSpan({text:day.slice(-2) + ' 日'});
+          const loaded = entries.get(day)?.querySelector('.diary-title')?.textContent;
+          addTitle(row,day,loaded || labelFor(day));
+          row.setAttribute('aria-pressed',String(this.selected === day));
+          const files = days.get(day)!;
+          if (files.length !== 1 || this.concealed) continue;
+          if (!review) this.titleSlots.set(files[0],titles.get(day)!);
+          if (key !== month && !entries.has(day) && files[0].extension !== 'md') {
+            if (bulkExpand) observeRows.observe(row);
+            else request(files[0]);
           }
-        };
-        group.addEventListener('toggle',populate);
-        populate();
-        continue;
-      }
-      for (const day of list) {
-        const groupFiles = days.get(day)!;
-        const file = groupFiles[0];
-        const plainFile = file.extension === 'md';
-        const conflict = groupFiles.length > 1;
-        const blocked = d.config.encrypted && plainFile;
-        const fallback = conflict ? groupFiles.length + ' 份日记' : blocked ? '未加密' : this.concealed ? '已隐藏' : plainFile ? '无标题' : '加密日记';
-        addRow(day,fallback);
-        if (this.concealed) continue;
-        if (conflict) {
-          if (timeline) {
-            const entry = timeline.createEl('details');
-            entries.set(day,entry);
-            entry.dataset.entryDay = day;
-            entry.createEl('summary',{text:day + ' · ' + fallback});
-            entry.createEl('p',{text:'同一天有多份文件，请逐篇核对。'});
-            button(entry,'查看这 ' + groupFiles.length + ' 份日记',() => open(day)).addClass('diary-link');
-          }
-          continue;
         }
-        if (blocked) continue;
-        if (timeline) {
-          const entry = createEntry(timeline,file);
-          entries.set(day,entry);
-          bodies.set(day,entry.querySelector<HTMLElement>('.diary-body')!);
-        }
-        if (!review) this.titleSlots.set(file,titles.get(day)!);
-        if (plainFile) {
-          const title = this.app.metadataCache.getFileCache(file)?.headings?.find(h => h.level === 1)?.heading;
-          for (const span of titles.get(day)!) span.setText(title || '无标题');
-          if (timeline) void this.app.vault.read(file).then(text => {
-            display(file,text,firstTitle(text));
-          }).catch(() => bodies.get(day)?.setText('读取失败，请检查文件权限。'));
-        } else {
-          encrypted.push(file);
-        }
-      }
+      };
+      group.addEventListener('toggle',populate);
+      populate();
     }
-    const search = bodies.size ? monthSearch(top,main,entries,choose,session.signal) : null;
+    if (!this.concealed && groups.has(month)) addMonth(month,false);
+    if (timeline && anniversaries) timeline.append(anniversaries);
+    const search = review && !this.concealed && (bodies.size || this.mode !== 'single') ?
+      monthSearch(top,main,entries,locate,session.signal,() => this.month) : null;
     if (review && !this.concealed)
       button(top,'跨月搜索',() => this.showRange(all.some(day => days.get(day)!.some(f => f.extension !== 'md')))).addClass('diary-link');
     if (review) button(top, '写今天', () => open(today())).addClass('diary-primary');
-    if (timeline && anniversaries) timeline.append(anniversaries);
+
     const sections = Array.from(directory.querySelectorAll('details'));
     const fold = button(heading, '全部收起', () => {
       const expand = !sections.some(group => group.open);
+      bulkExpand = expand;
       for (const group of sections) group.open = expand;
       syncGroups();
     });
@@ -477,78 +604,49 @@ export class DiaryView extends ItemView {
     };
     syncGroups();
 
-    let olderTask: AbortController | undefined;
-    const earlier = timeline?.createDiv('diary-earlier');
-    session.signal.addEventListener('abort',() => olderTask?.abort(),{once:true});
-    const more = (before: string) => {
-      if (!earlier || this.concealed) return;
-      const key = [...groups.keys()].find(k => k < before);
-      if (!key) return;
-      const load = button(earlier,'加载更早的日记 · ' + key,() => d.run(async () => {
-        if (session.signal.aborted || this.mode !== 'timeline') return;
-        load.disabled = true;
-        load.setText('正在读取 ' + key + '…');
-        olderTask?.abort();
-        const task = olderTask = new AbortController();
-        const block = earlier.createDiv('diary-older-month');
-        block.createEl('h3',{text:key.replace('-',' 年 ') + ' 月'});
-        const pending = new Map<TFile,HTMLDetailsElement>();
-        const secured: TFile[] = [];
-        for (const day of groups.get(key)!) {
-          const files = days.get(day)!;
-          const file = files[0];
-          if (files.length > 1 || (d.config.encrypted && file.extension === 'md')) {
-            button(block,day + (files.length > 1 ? ' · 查看重复日记' : ' · 未加密'),() => choose(day));
-            continue;
-          }
-          const entry = createEntry(block,file);
-          entry.open = this.density === 'full';
-          pending.set(file,entry);
-          if (file.extension !== 'md') secured.push(file);
-        }
-        try {
-          if (secured.length) await d.api().review(el,secured,task.signal,(file,text,title) => {
-            if (!task.signal.aborted) fill(pending.get(file)!,file,text,title);
-          },() => this.render(),false);
-          for (const [file,entry] of pending) {
-            if (task.signal.aborted) return;
-            if (file.extension !== 'md') continue;
-            const text = await this.app.vault.read(file);
-            if (!task.signal.aborted) fill(entry,file,text,firstTitle(text));
-          }
-          if (task.signal.aborted) return;
-          load.remove();
-          more(key);
-        } catch (error) {
-          if (task.signal.aborted) return;
-          task.abort();
-          block.remove();
-          load.disabled = false;
-          load.setText('重试读取 ' + key);
-          throw error;
-        }
-      }));
-      load.addClass('diary-link','diary-more');
+    let stream: (() => void) | undefined;
+    const markDay = () => {
+      for (const b of el.querySelectorAll<HTMLElement>('.diary-grid [data-day],.diary-row[data-day]'))
+        b.setAttribute('aria-pressed',String(b.dataset.day === this.selected));
+    };
+    const focusMonth = (key: string) => {
+      if (this.month === key) return;
+      this.month = key;
+      if (!this.selected.startsWith(key)) this.selected = groups.get(key)![0];
+      syncMonth();
+      countLabel.setText('本月 ' + groups.get(key)!.length + ' 天');
+      if (jump) jump.value = key;
+      const group = monthGroups.get(key)!;
+      group.open = true;
+      const bounds = directory.getBoundingClientRect();
+      const item = group.firstElementChild!.getBoundingClientRect();
+      if (item.top < bounds.top || item.bottom > bounds.bottom)
+        directory.scrollTop += item.top - bounds.top - bounds.height / 3;
+      markDay();
+      search?.refresh();
     };
 
     const updatePage = () => {
       if (!timeline || !nav || !anniversaries) return;
       const day = this.selected;
       const single = this.mode === 'single';
+      const wasSingle = layout.dataset.mode === 'single';
+      const top = main.getBoundingClientRect().top;
+      const anchor = !single && !wasSingle && stream && !main.hasClass('diary-searching')
+        ? Array.from(timeline.querySelectorAll<HTMLDetailsElement>('[data-entry-day]')).find(item =>
+            item.getBoundingClientRect().bottom > top + 35)
+        : undefined;
+      const offset = anchor?.getBoundingClientRect().top ?? 0;
       layout.dataset.mode = this.mode;
       grid.hidden = !single || this.compact;
       for (const b of modes!.querySelectorAll('button'))
         b.setAttribute('aria-pressed',String(b.dataset.mode === this.mode));
       density!.hidden = single;
       syncDensity();
-      if (this.mode !== 'timeline') {
-        olderTask?.abort();
-        earlier?.empty();
-      } else if (!earlier?.childElementCount) more(month);
-      for (const b of el.querySelectorAll<HTMLElement>('.diary-grid [data-day],.diary-history [data-month="'+month+'"] [data-day]'))
-        b.setAttribute('aria-pressed', String(single && b.dataset.day === day));
+      syncMonth();
+      markDay();
       const active = monthGroup?.querySelector<HTMLElement>('[aria-pressed=true]') ?? monthGroup?.firstElementChild;
-      if (active && directory.scrollHeight > directory.clientHeight) {
+      if ((single || !stream) && active && directory.scrollHeight > directory.clientHeight) {
         const bounds = directory.getBoundingClientRect();
         const item = active.getBoundingClientRect();
         if (item.top < bounds.top || item.bottom > bounds.bottom)
@@ -559,6 +657,21 @@ export class DiaryView extends ItemView {
         entry.open = single ? date === day : this.density === 'full';
       }
       timeline.toggleClass('diary-single', single);
+      if (!single && !this.concealed) {
+        if (!stream && !groups.has(month) && months.length) {
+          this.go(months.find(key => key < month) ?? months[months.length-1]);
+          return;
+        }
+        stream ??= monthStream(main,timeline,months,month,addMonth,focusMonth,session.signal);
+        stream();
+      } else main.scrollTop = 0;
+      nav.hidden = !single;
+      if (anchor) {
+        // Collapsing a long body must leave its title within the viewport.
+        const change = anchor.getBoundingClientRect().top - (offset < top && !anchor.open ? top + 34 : offset);
+        main.scrollTop += change;
+      }
+      else if (!single && wasSingle && blocks.size > 1) blocks.get(month)?.scrollIntoView({block:'start'});
       nav.empty();
       anniversaries.empty();
       timeline.querySelector('.diary-empty')?.remove();
@@ -585,14 +698,8 @@ export class DiaryView extends ItemView {
         button(nav,'打开原文',() => d.run(() => d.openFile(days.get(day)![0]))).addClass('diary-edit');
       if (single && !this.concealed && days.get(day)?.length === 1)
         button(nav,'删除日记',() => { if (!session.signal.aborted) d.requestDelete(days.get(day)![0]); }).addClass('diary-delete');
-      if (!single) nav.createEl('strong',{text:month.replace('-',' 年 ') + ' 月'});
-      if (!single && entries.size) {
-        button(nav,'展开本月',() => { for (const entry of entries.values()) entry.open = true; });
-        button(nav,'收起本月',() => { for (const entry of entries.values()) entry.open = false; });
-      }
       if (this.concealed || (single ? !entries.has(day) : !entries.size)) {
         const empty = timeline.createDiv('diary-empty');
-        if (earlier) earlier.before(empty);
         let message = day + ' 还没有日记';
         if (this.concealed) message = '本页内容已隐藏';
         else if (!single) message = dates.length ? '本月暂无可预览的日记' : '这个月还没有日记';
@@ -606,7 +713,6 @@ export class DiaryView extends ItemView {
       timeline!.dataset.density = this.density;
       for (const b of density!.querySelectorAll('button'))
         b.setAttribute('aria-pressed',String(b.dataset.density === this.density));
-      for (const entry of earlier!.querySelectorAll('details')) entry.open = this.density === 'full';
     };
     reference ??= undated.find(f => f.extension !== 'md');
     if (review && modes && density) {
@@ -614,6 +720,10 @@ export class DiaryView extends ItemView {
         button(modes,label,() => {
           search?.clear();
           this.mode = mode;
+          if (mode === 'single' && this.month !== month) {
+            this.go(this.month,this.selected);
+            return;
+          }
           updatePage();
         }).dataset.mode = mode;
       }
@@ -626,6 +736,7 @@ export class DiaryView extends ItemView {
         }).dataset.density = value;
       }
       updatePage();
+      if (this.mode !== 'single' && !this.concealed && (focusDay || this.selected !== dates[0]) && entries.has(this.selected)) locate(this.selected);
       button(tools, this.concealed ? '显示内容' : '隐藏内容', () => {
         this.concealed = !this.concealed;
         this.render(!this.concealed && d.canResume);
@@ -656,6 +767,7 @@ export class DiaryView extends ItemView {
           () => { if (!session.signal.aborted) this.render(); }, resume);
         if (session.signal.aborted) return;
         unlock.setText(api.canResume ? '已解锁' : '已读取');
+        if (api.canResume) this.resumeHistory?.();
         unlock.setAttribute('aria-label',unlock.textContent!);
       } catch (e) {
         if (!session.signal.aborted) this.render();
@@ -665,7 +777,22 @@ export class DiaryView extends ItemView {
     const unlock = button(tools, '解锁日记', read);
     unlock.addClass('diary-unlock');
     button(tools, '锁定回顾和所有 Meld 加密笔记', () => d.run(async () => d.lock()), 'lock');
+    // A different pane may have performed the unlock. Populate this pane
+    // silently as well, without launching another password prompt.
+    this.resumeHistory = () => {
+      if (this.resumeRead) {
+        this.resumeRead = undefined;
+        unlock.disabled = true;
+        unlock.setText('已解锁');
+        unlock.setAttribute('aria-label','已解锁');
+        for (const file of encrypted) request(file);
+      }
+      if (!reading && pending.size) void d.run(drain);
+    };
     if (resume) void read();
-    else this.resumeRead = read;
+    else {
+      this.resumeRead = read;
+      this.resumeShared();
+    }
   }
 }

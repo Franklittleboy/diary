@@ -522,8 +522,52 @@
 .diary-layout[data-mode=timeline] .diary-entry .diary-title { font-size: 1.2em; }
 .diary-shell .diary-layout[data-mode=timeline] .diary-entry .diary-excerpt:not(:empty) { margin-inline-start: 0; }
 .diary-layout[data-mode=timeline] .diary-entry .diary-body { padding-top: 0; }
-.diary-older-month h3 { font-size: 1.1em; margin: 20px 0 8px 5px; }
-.diary-shell button.diary-more { width: 100%; padding-block: 12px; margin-top: 12px; }
+.diary-single > .diary-month-block { display: contents; }
+.diary-single .diary-month-block > .diary-page-bar,
+.diary-timeline > .diary-page-bar[hidden] { display: none; }
+.diary-shell:has(> .diary-layout:is([data-mode=directory],[data-mode=timeline])) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.diary-shell:has(> .diary-layout:is([data-mode=directory],[data-mode=timeline])) > * {
+  flex-shrink: 0;
+  width: 100%;
+  max-width: none;
+}
+.diary-layout:is([data-mode=directory],[data-mode=timeline]) {
+  min-height: 0;
+  flex: 1 1 0;
+  grid-template-rows: minmax(0,1fr);
+}
+.diary-layout:is([data-mode=directory],[data-mode=timeline]) .diary-main {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-top: 34px;
+}
+.diary-layout:is([data-mode=directory],[data-mode=timeline]) .diary-history {
+  min-height: 0;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+}
+.diary-layout:is([data-mode=directory],[data-mode=timeline]) .diary-index {
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+}
+@container (max-width: 629.99px) {
+  .diary-layout:is([data-mode=directory],[data-mode=timeline]) {
+    display: flex;
+    flex-direction: column;
+  }
+  .diary-layout:is([data-mode=directory],[data-mode=timeline]) .diary-main { flex: 1; }
+  .diary-layout:is([data-mode=directory],[data-mode=timeline]) .diary-history {
+    max-height: 27%;
+    border-top: 1px solid var(--background-modifier-border);
+  }
+}
 @container (min-width: 630px) {
   .diary-layout[data-mode=directory] { grid-template-columns: var(--diary-directory-width) minmax(0,1fr); }
   .diary-layout[data-mode=directory] .diary-history {

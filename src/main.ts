@@ -11,7 +11,13 @@ export default class Diary extends Plugin {
   config: Config = {folder: 'Diary', encrypted: true};
   locks = lockSettings();
   autoLock = new DiaryAutoLock(() => { void this.run(async () => this.lock(true)); });
-  private session = new DiarySession(this.app, () => this.config.folder, () => { if (this.active) this.refresh(); }, this.autoLock);
+  private session = new DiarySession(this.app, () => this.config.folder, () => { if (this.active) this.refresh(); }, this.autoLock, () => {
+    if (!this.active) return;
+    for (const type of [CALENDAR, REVIEW]) {
+      for (const {view} of this.app.workspace.getLeavesOfType(type))
+        if (view instanceof DiaryView) view.resumeShared();
+    }
+  });
   private busy = false;
   private active = false;
 
