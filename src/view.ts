@@ -21,6 +21,12 @@ function button(parent: HTMLElement, label: string, fn: () => void, icon?: strin
   return b;
 }
 
+function prefixIcon(button: HTMLElement, name: string) {
+  const icon = button.createSpan();
+  setIcon(icon,name);
+  button.prepend(icon);
+}
+
 export class DiaryView extends ItemView {
   private month = today().slice(0, 7);
   private year?: number;
@@ -320,17 +326,40 @@ export class DiaryView extends ItemView {
       focusMonth(key);
       markDay();
     };
+    // Measure the uncut text against its six-line viewport, including after a divider drag.
+    const excerpts = new ResizeObserver(changes => {
+      if (session.signal.aborted || this.mode !== 'timeline') return;
+      for (const {target,contentRect} of changes) {
+        if (!contentRect.height) continue;
+        const clip = target.parentElement!;
+        clip.toggleClass('is-long',contentRect.height > clip.clientHeight + 1);
+      }
+    });
+    session.signal.addEventListener('abort',() => excerpts.disconnect(),{once:true});
     const createEntry = (parent: HTMLElement,file: TFile) => {
       const day = file.basename;
-      const entry = parent.createEl('details',{cls:'diary-entry'});
+      const stop = parent.createDiv('diary-stop');
+      const weekday = '周' + '日一二三四五六'[new Date(day + 'T12:00:00').getDay()];
+      const stamp = button(stop,day + ' ' + weekday + ' 展开或收起',() => {
+        const returnToHeading = entry.open && entry.getBoundingClientRect().top < main.getBoundingClientRect().top + 34;
+        entry.open = !entry.open;
+        if (returnToHeading) stop.scrollIntoView({block:'start'});
+      });
+      stamp.addClass('diary-stamp');
+      stamp.empty();
+      stamp.createSpan({text:day.slice(-2)});
+      stamp.createSpan({text:weekday});
+      fileMenu(stamp,day);
+      const entry = stop.createEl('details',{cls:'diary-entry'});
       entry.dataset.entryDay = day;
       const heading = entry.createEl('summary');
-      const weekday = '日一二三四五六'[new Date(day + 'T12:00:00').getDay()];
       const original = button(heading,'原文',() => d.run(() => d.openFile(file)));
       original.addClass('diary-link','diary-original');
-      heading.createSpan({cls:'diary-date',text:day + ' · 周' + weekday});
+      heading.createSpan({cls:'diary-date',text:day.slice(-2) + ' 日 · ' + weekday,attr:{'aria-label':day + ' ' + weekday}});
       heading.createSpan({cls:'diary-title',text:file.extension === 'md' ? '无标题' : '加密日记'});
-      heading.createSpan('diary-excerpt');
+      const excerpt = heading.createSpan('diary-excerpt');
+      excerpts.observe(excerpt.createSpan());
+      heading.createSpan({cls:'diary-expand',text:'展开全文'});
       fileMenu(heading,day);
       entry.createDiv({cls:'diary-body',text:file.extension === 'md' ? '正在读取…' : '点击上方「解锁日记」后可在这里阅读。'});
       return entry;
@@ -339,8 +368,9 @@ export class DiaryView extends ItemView {
       const body = preview(text);
       entry.querySelector('.diary-title')!.setText(title || '无标题');
       entry.querySelector('.diary-body')!.setText(body);
-      const snippet = body.trim().replace(/\s+/g,' ');
-      entry.querySelector('.diary-excerpt')!.setText(snippet.length > 110 ? snippet.slice(0,110) + '…' : snippet);
+      const excerpt = entry.querySelector<HTMLElement>('.diary-excerpt')!;
+      excerpt.removeClass('is-long');
+      excerpt.firstElementChild!.setText(body.trimEnd());
       entry.removeAttribute('data-unavailable');
       entry.setAttribute('data-ready','');
       for (const field of entry.querySelectorAll<HTMLElement>('.diary-title,.diary-body')) {
@@ -365,6 +395,30 @@ export class DiaryView extends ItemView {
     };
     const history = layout.createDiv('diary-history');
     if (review) directoryDivider(this.app,layout,history);
+    const mini = review ? history.createDiv('diary-mini') : null;
+    const syncMini = () => {
+      if (!mini || this.mode !== 'timeline' || mini.dataset.periodKey === this.month) return;
+      const key = this.month;
+      mini.dataset.periodKey = key;
+      mini.empty();
+      const bar = mini.createDiv('diary-mini-nav');
+      button(bar,'上一个有日记的月份',() => step(-1),'chevron-left').disabled = prevMonth.disabled;
+      bar.createEl('strong',{text:key.replace('-','年') + '月'});
+      button(bar,'下一个有日记的月份',() => step(1),'chevron-right').disabled = nextMonth.disabled;
+      const calendar = mini.createDiv('diary-mini-days');
+      for (const w of '一二三四五六日') calendar.createSpan({text:w});
+      const {offset,count} = monthGrid(key);
+      for (let i=0; i<offset; i++) calendar.createSpan();
+      for (let n=1; n<=count; n++) {
+        const day = key + '-' + pad(n);
+        const cell = button(calendar,'定位到 ' + day,() => locate(day));
+        cell.setText(String(n));
+        cell.dataset.day = day;
+        cell.disabled = !days.has(day);
+        if (day === current) cell.setAttribute('aria-current','date');
+        if (!cell.disabled) fileMenu(cell,day);
+      }
+    };
     let reference: TFile | undefined;
     const heading = history.createDiv('diary-directory-bar');
     heading.createEl('h4',{text:'日记目录'});
@@ -472,7 +526,8 @@ export class DiaryView extends ItemView {
         blocks.set(key,block);
         if (before) timeline.prepend(block);
         const bar = block.createDiv('diary-page-bar');
-        bar.createEl('strong',{text:key.replace('-',' 年 ') + ' 月'});
+        const label = bar.createEl('strong',{text:key.replace('-','年') + '月'});
+        prefixIcon(label,'calendar-days');
         const toggle = (open: boolean) => {
           for (const day of list) {
             const entry = entries.get(day);
@@ -576,7 +631,12 @@ export class DiaryView extends ItemView {
       monthSearch(top,main,entries,locate,session.signal,() => this.month) : null;
     if (review && !this.concealed)
       button(top,'跨月搜索',() => this.showRange(all.some(day => days.get(day)!.some(f => f.extension !== 'md')))).addClass('diary-link');
-    if (review) button(top, '写今天', () => open(today())).addClass('diary-primary');
+    const privacy = review ? top.createDiv('diary-privacy') : tools;
+    if (review) {
+      const write = button(top, '写今天', () => open(today()));
+      write.addClass('diary-primary');
+      prefixIcon(write,'square-pen');
+    }
 
     const sections = Array.from(directory.querySelectorAll('details'));
     const fold = button(heading, '全部收起', () => {
@@ -605,12 +665,25 @@ export class DiaryView extends ItemView {
     syncGroups();
 
     let stream: (() => void) | undefined;
+    let marked: HTMLDetailsElement | undefined;
     const markDay = () => {
-      for (const b of el.querySelectorAll<HTMLElement>('.diary-grid [data-day],.diary-row[data-day]'))
+      syncMini();
+      marked?.removeClass('is-current');
+      marked = entries.get(this.selected);
+      marked?.addClass('is-current');
+      for (const b of el.querySelectorAll<HTMLElement>('.diary-grid [data-day],.diary-mini [data-day],.diary-row[data-day]'))
         b.setAttribute('aria-pressed',String(b.dataset.day === this.selected));
     };
-    const focusMonth = (key: string) => {
-      if (this.month === key) return;
+    const focusMonth = (key: string, day?: string) => {
+      if (this.month === key && (!day || this.selected === day)) return;
+      if (day) this.selected = day;
+      if (this.month === key) {
+        markDay();
+        const active = monthGroups.get(key)?.querySelector<HTMLElement>('[aria-pressed=true]');
+        if (active?.offsetHeight && directory.scrollHeight > directory.clientHeight)
+          active.scrollIntoView({block:'nearest'});
+        return;
+      }
       this.month = key;
       if (!this.selected.startsWith(key)) this.selected = groups.get(key)![0];
       syncMonth();
@@ -632,9 +705,10 @@ export class DiaryView extends ItemView {
       const single = this.mode === 'single';
       const wasSingle = layout.dataset.mode === 'single';
       const top = main.getBoundingClientRect().top;
+      const edge = top + (parseFloat(getComputedStyle(main).scrollPaddingTop) || 0);
       const anchor = !single && !wasSingle && stream && !main.hasClass('diary-searching')
         ? Array.from(timeline.querySelectorAll<HTMLDetailsElement>('[data-entry-day]')).find(item =>
-            item.getBoundingClientRect().bottom > top + 35)
+            item.getBoundingClientRect().bottom > edge + 1)
         : undefined;
       const offset = anchor?.getBoundingClientRect().top ?? 0;
       layout.dataset.mode = this.mode;
@@ -668,7 +742,7 @@ export class DiaryView extends ItemView {
       nav.hidden = !single;
       if (anchor) {
         // Collapsing a long body must leave its title within the viewport.
-        const change = anchor.getBoundingClientRect().top - (offset < top && !anchor.open ? top + 34 : offset);
+        const change = anchor.getBoundingClientRect().top - (offset < top && !anchor.open ? edge : offset);
         main.scrollTop += change;
       }
       else if (!single && wasSingle && blocks.size > 1) blocks.get(month)?.scrollIntoView({block:'start'});
@@ -684,6 +758,7 @@ export class DiaryView extends ItemView {
         const next = button(nav,'下一篇',() => { if (newer) choose(newer); });
         next.disabled = !newer;
         next.title = newer ?? '已是最后一篇';
+        nav.createSpan({cls:'diary-reading-date',text:day + ' · 周' + '日一二三四五六'[new Date(day + 'T12:00:00').getDay()]});
         const sameDay = all.filter(date => date !== day && date.slice(5) === day.slice(5));
         if (sameDay.length) {
           anniversaries.createSpan({text:day === current ? '往年今日' : '历年同日'});
@@ -716,8 +791,8 @@ export class DiaryView extends ItemView {
     };
     reference ??= undated.find(f => f.extension !== 'md');
     if (review && modes && density) {
-      for (const [mode,label] of [['single','单篇阅读'],['directory','目录视图'],['timeline','时间线视图']] as const) {
-        button(modes,label,() => {
+      for (const [mode,label,icon] of [['single','单篇阅读','book-open'],['directory','目录视图','list'],['timeline','时间线视图','git-commit-vertical']] as const) {
+        const tab = button(modes,label,() => {
           search?.clear();
           this.mode = mode;
           if (mode === 'single' && this.month !== month) {
@@ -725,7 +800,9 @@ export class DiaryView extends ItemView {
             return;
           }
           updatePage();
-        }).dataset.mode = mode;
+        });
+        tab.dataset.mode = mode;
+        prefixIcon(tab,icon);
       }
       density.createSpan({text:'阅读密度'});
       const options = density.createDiv({cls:'diary-segment',attr:{role:'group','aria-label':'阅读密度'}});
@@ -737,14 +814,14 @@ export class DiaryView extends ItemView {
       }
       updatePage();
       if (this.mode !== 'single' && !this.concealed && (focusDay || this.selected !== dates[0]) && entries.has(this.selected)) locate(this.selected);
-      button(tools, this.concealed ? '显示内容' : '隐藏内容', () => {
+      button(privacy, this.concealed ? '显示内容' : '隐藏内容', () => {
         this.concealed = !this.concealed;
         this.render(!this.concealed && d.canResume);
-      });
+      },this.concealed ? 'eye-off' : 'eye');
     }
     if (this.concealed) {
       if (reference || d.canResume)
-        button(tools, '锁定回顾和所有 Meld 加密笔记', () => d.run(async () => d.lock()), 'lock');
+        button(privacy, '锁定回顾和所有 Meld 加密笔记', () => d.run(async () => d.lock()), 'lock');
       return;
     }
     if (!reference && !d.canResume) return;
@@ -774,9 +851,9 @@ export class DiaryView extends ItemView {
         throw e;
       }
     });
-    const unlock = button(tools, '解锁日记', read);
+    const unlock = button(privacy, '解锁日记', read);
     unlock.addClass('diary-unlock');
-    button(tools, '锁定回顾和所有 Meld 加密笔记', () => d.run(async () => d.lock()), 'lock');
+    button(privacy, '锁定回顾和所有 Meld 加密笔记', () => d.run(async () => d.lock()), 'lock');
     // A different pane may have performed the unlock. Populate this pane
     // silently as well, without launching another password prompt.
     this.resumeHistory = () => {

@@ -1,12 +1,15 @@
 // Only materialize months near the reading position. Months are newest first.
 export function monthStream(main: HTMLElement, timeline: HTMLElement, months: string[], initial: string,
-  add: (key: string, before: boolean) => void, visible: (key: string) => void, signal: AbortSignal) {
+  add: (key: string, before: boolean) => void, visible: (key: string, day?: string) => void, signal: AbortSignal) {
   let first = months.indexOf(initial);
   let last = first;
   let frame = 0;
+  let scrolled = false;
   const win = main.ownerDocument.defaultView!;
   const update = () => {
     frame = 0;
+    const followDay = scrolled;
+    scrolled = false;
     const height = main.clientHeight;
     if (signal.aborted || first < 0 || !height || !timeline.offsetHeight ||
         timeline.hasClass('diary-single')) return;
@@ -24,10 +27,15 @@ export function monthStream(main: HTMLElement, timeline: HTMLElement, months: st
       visible(months[last]);
       return;
     }
-    const edge = main.getBoundingClientRect().top + 32;
+    const edge = main.getBoundingClientRect().top + 38;
     for (const block of timeline.querySelectorAll<HTMLElement>('.diary-month-block')) {
       if (block.getBoundingClientRect().bottom > edge) {
-        visible(block.dataset.period!);
+        // A resize or switching density shouldn't change an explicitly selected date.
+        const current = followDay
+          ? Array.from(block.querySelectorAll<HTMLElement>('[data-entry-day]')).find(el =>
+              el.getBoundingClientRect().bottom > edge)
+          : undefined;
+        visible(block.dataset.period!,current?.dataset.entryDay);
         break;
       }
     }
@@ -38,7 +46,10 @@ export function monthStream(main: HTMLElement, timeline: HTMLElement, months: st
   const resize = new ResizeObserver(schedule);
   resize.observe(main);
   resize.observe(timeline);
-  main.addEventListener('scroll',schedule,{passive:true,signal});
+  main.addEventListener('scroll',() => {
+    scrolled = true;
+    schedule();
+  },{passive:true,signal});
   signal.addEventListener('abort',() => {
     resize.disconnect();
     win.cancelAnimationFrame(frame);
